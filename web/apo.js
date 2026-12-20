@@ -249,6 +249,8 @@ async function cargarCliente() {
   S.productos = (pr.data || []).map(p => ({ ...p, precio: Number(p.precio) }));
   S.pedidos = pe.data || [];
   S.config = cf.data;
+  S.cliStock = null;
+  if (manejaCajas(S.cliente)) { const { data } = await sb.rpc('apo_cli_mi_stock'); S.cliStock = data; }
   // Saca del carrito lo que ya no está en el catálogo
   for (const k of Object.keys(S.carrito)) if (!S.productos.some(p => p.id === k.split('|')[0])) delete S.carrito[k];
   guardarCarrito();
@@ -257,13 +259,90 @@ async function cargarCliente() {
 
 function vCliente() {
   const c = S.cliente;
-  const tabs = [['pedir', 'Hacer pedido'], ['pedidos', 'Mis pedidos'], ['cuenta', 'Mis datos']];
+  const tabs = [['pedir', 'Hacer pedido', 0], ...(S.cliStock ? [['stock', 'Venta y stock', S.cliStock.cargo_hoy ? 0 : '!']] : []), ['pedidos', 'Mis pedidos', 0], ['cuenta', 'Mis datos', 0]];
+  if (S.tab === 'stock' && !S.cliStock) S.tab = 'pedir';
   app(`${encabezado(`<b>${esc(c.razon_social)}</b> · ${[c.tipo, ...(c.tipos_extra || [])].map(t => esc(TIPOS[t])).join(' + ')}`)}
-    <nav class="tabs pad" role="tablist">${tabs.map(([k, t]) => `<button class="tab" role="tab" data-t="${k}" aria-selected="${S.tab === k}">${t}</button>`).join('')}</nav>
+    <nav class="tabs pad" role="tablist">${tabs.map(([k, t, n]) => `<button class="tab" role="tab" data-t="${k}" aria-selected="${S.tab === k}">${t}${n ? `<span class="pill">${n}</span>` : ''}</button>`).join('')}</nav>
     <main class="pad" id="main"></main><div id="cartbar"></div>`);
   conectarSalir();
   $$('[data-t]').forEach(b => b.onclick = () => { S.tab = b.dataset.t; vCliente(); });
-  ({ pedir: vCatalogo, pedidos: vMisPedidos, cuenta: vMisDatos })[S.tab]();
+  ({ pedir: vCatalogo, pedidos: vMisPedidos, cuenta: vMisDatos, stock: vMiStock })[S.tab]();
+}
+
+// =====================================================================
+// Venta y stock del cliente mayorista (cajas en su local)
+// =====================================================================
+const manejaCajas = c => c && c.estado === 'activo' && (c.tipo === 'mayorista' || (c.tipos_extra || []).includes('mayorista'));
+const diasQueAlcanza = p => Number(p.prom_dia) > 0 ? Number(p.stock) / Number(p.prom_dia) : null;
+const txtDias = d => d === null ? '' : d < 1 ? 'se termina hoy' : `alcanza ~${Math.floor(d)} día${Math.floor(d) === 1 ? '' : 's'}`;
+const cajas = n => `${fmtN(n)} caja${Number(n) === 1 ? '' : 's'}`;
+const nombreProd = p => esc(p.nombre) + (p.variante ? ' · ' + esc(p.variante) : '');
+const fechaLarga = d => { const [y, m, dd] = d.split('-').map(Number); return new Intl.DateTimeFormat('es-AR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, dd))); };
+const restarDia = d => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd - 1)).toISOString().slice(0, 10); };
+
+function vMiStock() {
+  const st = S.cliStock;
+  S.ventaDia = S.ventaDia || 'hoy';
+  const fecha = S.ventaDia === 'hoy' ? st.hoy : restarDia(st.hoy);
+  const campo = S.ventaDia === 'hoy' ? 'vendido_hoy' : 'vendido_ayer';
+  const ayerCargado = st.dias.some(d => d.fecha === restarDia(st.hoy));
+  const pocos = st.productos.filter(p => { const d = diasQueAlcanza(p); return d !== null && d < 3; });
+  $('#main').innerHTML = `
+    ${st.cargo_hoy ? '<div class="msg good section">✓ Ya cargaste la venta de hoy. Si te equivocaste, cambiala y volvé a guardar.</div>'
+      : '<div class="msg info section"><b>Cargá la venta de hoy</b> al cerrar el día: cuántas cajas de cada producto vendiste. Así sabemos cuándo reponerte.</div>'}
+    ${pocos.length ? `<div class="msg bad">Te quedan pocas: <b>${pocos.map(nombreProd).join(', ')}</b>. <button class="link" id="ir-pedir" style="padding:0">Hacer pedido</button></div>` : ''}
+    <div class="section-title"><h2>¿Cuántas cajas vendiste?</h2></div>
+    <div class="row" style="margin-bottom:12px">
+      <button class="tab" data-vd="hoy" aria-selected="${S.ventaDia === 'hoy'}">Hoy</button>
+      <button class="tab" data-vd="ayer" aria-selected="${S.ventaDia === 'ayer'}">Ayer${ayerCargado ? ' ✓' : ''}</button>
+      <span class="muted small">${fechaLarga(fecha)}</span>
+    </div>
+    ${st.productos.length ? `<form id="fv"><div class="list">${st.productos.map((p, i) => { const d = diasQueAlcanza(p); return `<div class="card prod">
+      <div><div class="prod-name">${nombreProd(p)}</div>
+        <div class="prod-meta">En tu local: <b style="color:${Number(p.stock) <= 0 ? 'var(--bad)' : 'var(--fg)'}">${cajas(p.stock)}</b>${d !== null ? ` · <span style="color:${d < 3 ? 'var(--bad)' : 'inherit'}">${txtDias(d)}</span>` : ''}</div></div>
+      ${stepper('v' + i, p[campo] ? Number(p[campo]) : 0)}</div>`; }).join('')}</div>
+      <button class="btn block section" id="vg">Guardar venta de ${S.ventaDia === 'hoy' ? 'hoy' : 'ayer'}</button>
+      <p class="muted small" style="text-align:center">Si no vendiste nada, guardá igual con todo en 0.</p></form>`
+      : '<div class="empty">Todavía no tenés productos de caja asignados. Consultá con Apolonia.</div>'}
+    <div class="section-title"><h2>Stock en tu local</h2><button class="btn sec small" id="contar">Contar mi stock</button></div>
+    <p class="muted small" style="margin-top:-4px">Se suma solo cuando te entregamos un pedido y se resta con cada venta que cargás. Si no coincide con lo que tenés, tocá “Contar mi stock”.</p>
+    ${st.dias.length ? `<div class="section-title"><h3>Últimos días</h3></div><div class="card"><table class="items"><tbody>
+      ${st.dias.map(d => `<tr><td>${(s => s[0].toUpperCase() + s.slice(1))(fechaLarga(d.fecha))}</td><td class="r num">${cajas(d.cajas)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  $$('[data-vd]').forEach(b => b.onclick = () => { S.ventaDia = b.dataset.vd; vMiStock(); });
+  $('#ir-pedir') && ($('#ir-pedir').onclick = () => { S.tab = 'pedir'; vCliente(); });
+  $('#contar').onclick = contarMiStock;
+  $$('#fv .stepper').forEach(conectarStepperSimple);
+  if ($('#fv')) $('#fv').onsubmit = async e => {
+    e.preventDefault();
+    const items = st.productos.map((p, i) => ({ producto_id: p.producto_id, variante: p.variante, cantidad: Number($(`[data-k="v${i}"] input`).value || 0) }));
+    $('#vg').disabled = true;
+    const { data, error } = await sb.rpc('apo_cli_cargar_venta', { p_fecha: fecha, p_items: items });
+    if (error) { toast(errMsg(error)); $('#vg').disabled = false; return; }
+    S.cliStock = data; toast(`Venta de ${S.ventaDia === 'hoy' ? 'hoy' : 'ayer'} guardada`); vCliente();
+  };
+}
+
+function conectarStepperSimple(st) {
+  const inp = st.querySelector('input');
+  const set = q => { q = Math.max(0, Math.min(100000, Math.floor(Number(q) || 0))); inp.value = q || ''; st.classList.toggle('on', !!q); st.querySelector('[data-d="-1"]').disabled = !q; };
+  st.querySelectorAll('button').forEach(b => b.onclick = () => set(Number(inp.value || 0) + Number(b.dataset.d)));
+  inp.onchange = () => set(inp.value);
+  inp.onfocus = () => inp.select();
+}
+
+function contarMiStock() {
+  const st = S.cliStock;
+  sheet(`${sheetHead('Contar mi stock', 'Poné cuántas cajas de cada producto tenés ahora en el local.')}
+    <form id="fc"><div class="list">${st.productos.map((p, i) => `<div class="card prod"><div><div class="prod-name">${nombreProd(p)}</div><div class="prod-meta">Según la app: ${cajas(p.stock)}</div></div>
+      <input class="in price-in" data-c="${i}" inputmode="numeric" value="${Math.max(0, Number(p.stock))}"></div>`).join('')}</div>
+    <button class="btn block section" id="cg">Guardar conteo</button></form>`);
+  $('#fc').onsubmit = async e => {
+    e.preventDefault(); $('#cg').disabled = true;
+    const items = st.productos.map((p, i) => ({ producto_id: p.producto_id, variante: p.variante, cantidad: $(`[data-c="${i}"]`).value === '' ? null : Number($(`[data-c="${i}"]`).value) }));
+    const { data, error } = await sb.rpc('apo_cli_contar', { p_items: items });
+    if (error) { toast(errMsg(error)); $('#cg').disabled = false; return; }
+    S.cliStock = data; cerrar(); toast('Stock actualizado'); vCliente();
+  };
 }
 
 function stepper(key, q) {
@@ -549,13 +628,13 @@ async function cargarAdmin() {
 function vAdmin() {
   const pend = S.clientes.filter(c => c.estado === 'pendiente').length;
   const nuevos = S.pedidos.filter(p => p.estado === 'recibido').length;
-  const tabs = [['pedidos', 'Pedidos', nuevos], ['produccion', 'A producir', 0], ['clientes', 'Clientes', pend], ['stock', 'Stock', 0], ['productos', 'Productos y precios', 0], ['datos', 'Datos del remito', 0]];
+  const tabs = [['pedidos', 'Pedidos', nuevos], ['produccion', 'A producir', 0], ['clientes', 'Clientes', pend], ['stock', 'Stock', 0], ['stockcli', 'Stock en clientes', 0], ['productos', 'Productos y precios', 0], ['datos', 'Datos del remito', 0]];
   app(`${encabezado('Panel de administración')}
     <nav class="tabs pad" role="tablist">${tabs.map(([k, t, n]) => `<button class="tab" role="tab" data-t="${k}" aria-selected="${S.tab === k}">${t}${n ? `<span class="pill">${n}</span>` : ''}</button>`).join('')}</nav>
     <main class="pad" id="main"></main>`);
   conectarSalir();
   $$('[data-t]').forEach(b => b.onclick = () => { S.tab = b.dataset.t; vAdmin(); });
-  ({ pedidos: aPedidos, produccion: aProduccion, clientes: aClientes, productos: aProductos, datos: aDatos, stock: aStock })[S.tab]();
+  ({ pedidos: aPedidos, produccion: aProduccion, clientes: aClientes, productos: aProductos, datos: aDatos, stock: aStock, stockcli: aStockClientes })[S.tab]();
 }
 
 function aPedidos() {
@@ -706,6 +785,43 @@ function preciosCliente(c) {
     }
     cerrar(); toast('Precios guardados'); cargarAdmin();
   };
+}
+
+async function aStockClientes() {
+  $('#main').innerHTML = '<div class="loading" style="min-height:200px"><div class="spin"></div></div>';
+  const { data, error } = await sb.rpc('apo_cli_stock_resumen');
+  if (error) { $('#main').innerHTML = `<div class="msg bad">${esc(errMsg(error))}</div>`; return; }
+  const cs = data || [];
+  const haceDias = c => { if (!c.ultima_carga) return null; const [y, m, d] = c.ultima_carga.split('-').map(Number), [y2, m2, d2] = c.hoy.split('-').map(Number); return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y, m - 1, d)) / 864e5); };
+  const sinCargar = cs.filter(c => !c.cargo_hoy).length;
+  $('#main').innerHTML = `<div class="section-title"><h2>Stock en clientes</h2><button class="btn sec small" id="rf">${svg('reload')} Actualizar</button></div>
+    <p class="muted small" style="margin-top:-4px">Cajas en el local de cada cliente: se suman al marcar un pedido <b>Entregado</b> y se restan con la venta que carga el cliente cada día.${sinCargar ? ` Hoy faltan cargar <b>${sinCargar}</b> de ${cs.length}.` : ''}</p>
+    ${cs.length ? `<div class="list">${cs.map(c => {
+      const h = haceDias(c), total = c.productos.reduce((a, p) => a + Number(p.stock), 0), v14 = c.productos.reduce((a, p) => a + Number(p.vendido_14), 0);
+      const pocos = c.productos.filter(p => { const d = diasQueAlcanza(p); return d !== null && d < 3; }).length;
+      return `<div class="card">
+        <div class="row between"><b style="font-size:16px">${esc(c.razon_social)}</b>
+          ${c.cargo_hoy ? '<span class="st entregado">Cargó hoy</span>' : h === null ? '<span class="st cancelado">Nunca cargó</span>' : `<span class="st ${h > 1 ? 'bloqueado' : 'recibido'}">Última carga hace ${h} día${h === 1 ? '' : 's'}</span>`}</div>
+        <div class="muted small" style="margin:4px 0 8px">${cajas(total)} en el local · vendió ${cajas(v14)} en 14 días${pocos ? ` · <b style="color:var(--bad)">${pocos} producto${pocos === 1 ? '' : 's'} por terminarse</b>` : ''}</div>
+        <table class="items"><thead><tr><th>Producto</th><th class="r">Stock</th><th class="r">Vende/día</th><th class="r">Alcanza</th></tr></thead><tbody>
+        ${c.productos.map(p => { const d = diasQueAlcanza(p); return `<tr data-ac="${c.cliente_id}|${p.producto_id}|${esc(p.variante)}" style="cursor:pointer"><td>${nombreProd(p)}</td><td class="r num" style="${Number(p.stock) <= 0 ? 'color:var(--bad)' : ''}">${fmtN(p.stock)}</td>
+          <td class="r num">${Number(p.prom_dia) ? fmtN(p.prom_dia) : '—'}</td><td class="r num" style="${d !== null && d < 3 ? 'color:var(--bad);font-weight:700' : ''}">${d === null ? '—' : Math.floor(d) + ' d'}</td></tr>`; }).join('')}
+        </tbody></table></div>`; }).join('')}</div>
+      <p class="muted small">Tocá un producto para corregir el stock de ese cliente (por ejemplo, si lo contaste en el local).</p>` : '<div class="empty">No hay clientes de cajas habilitados.</div>'}`;
+  $('#rf').onclick = aStockClientes;
+  $$('[data-ac]').forEach(tr => tr.onclick = () => {
+    const [cli, prod, variante] = tr.dataset.ac.split('|');
+    const c = cs.find(x => x.cliente_id === cli), p = c.productos.find(x => x.producto_id === prod && x.variante === variante);
+    sheet(`${sheetHead('Corregir stock', `${esc(c.razon_social)} · ${nombreProd(p)}`)}
+      <form id="fa"><div class="field"><label for="aq">Cajas que hay en el local</label><input class="in num" id="aq" inputmode="numeric" style="font-size:24px" value="${Math.max(0, Number(p.stock))}"></div>
+      <button class="btn block" id="ag">Guardar</button></form>`);
+    $('#fa').onsubmit = async e => {
+      e.preventDefault(); $('#ag').disabled = true;
+      const { error } = await sb.rpc('apo_cli_admin_contar', { p_cli: cli, p_prod: prod, p_var: variante, p_cantidad: Number($('#aq').value || 0) });
+      if (error) { toast(errMsg(error)); $('#ag').disabled = false; return; }
+      cerrar(); toast('Stock corregido'); aStockClientes();
+    };
+  });
 }
 
 async function aStock() {
