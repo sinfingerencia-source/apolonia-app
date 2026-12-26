@@ -769,7 +769,7 @@ function preciosCliente(c) {
   const ps = S.productos.filter(p => p.tipo === c.tipo || (c.tipos_extra || []).includes(p.tipo));
   const propio = id => S.precios.find(x => x.cliente_id === c.user_id && x.producto_id === id);
   sheet(`${sheetHead('Precios de ' + esc(c.razon_social), esc(CATALOGO[c.tipo]))}
-    <div class="msg info">Si le ponés precio propio a algún producto, este cliente ve <b>solo</b> los productos con precio propio. Si dejás todo vacío, ve los productos generales a precio general.</div>
+    <div class="msg info"><b>Porciones y cajas:</b> el cliente ve todos los productos; el precio propio solo cambia lo que paga ese cliente. <b>Pre pizzas:</b> si le ponés precio propio, ve <b>solo</b> las pre pizzas con precio propio. Vacío = precio general.</div>
     <form id="fpc"><div class="list">${ps.map(p => `<div class="card prod ${p.activo ? '' : 'off'}">
       <div><div class="prod-name">${esc(p.nombre)}</div><div class="prod-meta"><span class="code">${esc(p.codigo)}</span>${p.general ? 'General: ' + money(p.precio) : 'Solo con precio propio'}</div></div>
       <div style="text-align:right"><label class="small muted" for="pc-${p.id}">Precio propio</label><br>

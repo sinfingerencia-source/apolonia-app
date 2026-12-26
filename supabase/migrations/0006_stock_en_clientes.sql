@@ -240,3 +240,7 @@ grant execute on function public.apo_cli_cargar_venta(date, jsonb) to authentica
 grant execute on function public.apo_cli_contar(jsonb) to authenticated;
 grant execute on function public.apo_cli_stock_resumen() to authenticated;
 grant execute on function public.apo_cli_admin_contar(uuid, uuid, text, numeric) to authenticated;
+
+-- 23/12 y 26/12/2026 · Aplicadas como "mayoristas_ven_todas_las_cajas" y "restaurantes_ven_todas_las_porciones":
+-- en cajas y porciones el precio propio solo reemplaza el precio (el cliente ve todos los productos generales).
+-- En pre pizzas se mantiene: con precios propios ve solo esos productos.
